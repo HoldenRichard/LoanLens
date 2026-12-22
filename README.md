@@ -12,6 +12,8 @@ LoanLens gives users a simple dashboard to visualize loan balances, track repaym
 
 ## Demo
 
+![Dashboard with sample loans](./docs/dashboard_screenshot.png)
+
 ![Login Screenshot](./docs/login_screenshot.png)
 
 Secure authentication powered by **Kinde OAuth**.
@@ -41,27 +43,26 @@ Secure authentication powered by **Kinde OAuth**.
 
 ---
 
-## My Role (Holden Richard)
+## My role (Holden Richard)
 
-My primary contributions focused on **security, backend infrastructure, and presentation**.
+Four of us built this. I led authentication:
 
-**Authentication & Security**
-- Implemented **Kinde OAuth authentication**
-- Designed the secure login flow
-- Integrated session middleware with FastAPI
+- Kinde OAuth sign-in, with the `/login`, `/register`, `/callback` and `/logout` routes
+- Google and GitHub sign-in through Kinde
+- Session handling with FastAPI's session middleware
+- Connecting sign-in to the app's user table, with Tyler Sheehan
 
-**Backend Infrastructure**
-- Built authentication routes
-  - `/login`
-  - `/register`
-  - `/callback`
-  - `/logout`
-- Connected authenticated users to the application database
+I also wrote the first version of the loan payoff chart and led the pitch.
 
-**Presentation**
-- Led the project pitch during judging
+---
 
-Security was a major judging category, and the **authentication architecture was highlighted during evaluation**.
+## Changes since the hackathon
+
+- Each login is tied to the browser that started it, so someone else's login link can't sign you in.
+- Payments and goal deletions check that the loan or goal is yours.
+- What people type is shown as plain text, so it can't run as code on the page.
+- The app won't start without its own session secret.
+- `tests/` covers all four, and the main packages have fixed versions.
 
 ---
 
@@ -90,6 +91,8 @@ Security was a major judging category, and the **authentication architecture was
 
 ### 1. Install dependencies
 
+Needs Python 3.11 or newer.
+
 ```
 pip install -r requirements.txt
 ```
@@ -113,7 +116,15 @@ LOGOUT_REDIRECT_URL=http://localhost:8000/
 SESSION_SECRET=
 ```
 
-### 3. Run the server
+The app won't start without a `SESSION_SECRET`. `.env.example` has a command that makes one. In Kinde, add the two URLs above as allowed callback and logout URLs.
+
+### 3. Create the database
+
+```
+python init_db.py
+```
+
+### 4. Run the server
 
 ```
 python backend.py
@@ -123,6 +134,15 @@ Open:
 
 ```
 http://localhost:8000
+```
+
+### Run the tests
+
+They don't need a Kinde account.
+
+```
+pip install pytest
+python -m pytest
 ```
 
 ---

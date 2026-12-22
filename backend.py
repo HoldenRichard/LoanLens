@@ -6,14 +6,18 @@ from starlette.middleware.sessions import SessionMiddleware
 from database import db
 import uvicorn
 import os
+import secrets
 from pathlib import Path
 from dotenv import load_dotenv
+from kinde_sdk.auth.enums import IssuerRouteTypes
 from kinde_sdk.auth.oauth import OAuth
 from kinde_sdk.core.helpers import generate_random_string
+from kinde_sdk.core.storage.storage_manager import StorageManager
 import checklist as checklist_module
 #matplotlib for graph
 import matplotlib
 matplotlib.use('Agg') # must be non interactive backend 
+matplotlib.rcParams['text.parse_math'] = False  # a $ in a loan name is just a $
 import matplotlib.pyplot as plt
 import io, base64
 import loan_list as loan_list_module
@@ -23,20 +27,23 @@ BASE_DIR = Path(__file__).parent
 ENV_PATH = BASE_DIR / ".env"
 load_dotenv(dotenv_path=ENV_PATH, override=True)
 
-print("KINDE_CLIENT_ID:", os.getenv("KINDE_CLIENT_ID"))
-print("KINDE_HOST:", os.getenv("KINDE_HOST"))
+# Signs the login cookie. A public value, like the old defaults, would let anyone forge one.
+SESSION_SECRET = os.getenv("SESSION_SECRET")
+if not SESSION_SECRET or SESSION_SECRET.endswith("change-me"):
+    raise RuntimeError("SESSION_SECRET is not set to a value of your own. See .env.example.")
 
 app = FastAPI()
 
 app.add_middleware(
     SessionMiddleware,
-    secret_key=os.getenv("SESSION_SECRET", "dev-secret-change-me"),
+    secret_key=SESSION_SECRET,
     same_site="lax",
-    https_only=False,
+    https_only=os.getenv("KINDE_REDIRECT_URI", "").startswith("https://"),
 )
 
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
+templates.env.autoescape = True  # the default only covers .html files, not .jinja
 
 oauth = OAuth(
     client_id=os.getenv("KINDE_CLIENT_ID"),
@@ -86,27 +93,46 @@ def generate_loan_chart(loans):
     buf.seek(0)
     return base64.b64encode(buf.read()).decode('utf-8')
 
+async def start_login(request: Request, route_type: IssuerRouteTypes):
+    # The Kinde SDK remembers one pending login for the whole server, so keep
+    # this browser's state, nonce and PKCE verifier in its own session.
+    auth = await oauth.generate_auth_url(route_type=route_type)
+    request.session["pending_login"] = {key: auth[key] for key in ("state", "nonce", "code_verifier")}
+    return RedirectResponse(url=auth["url"], status_code=302)
+
 @app.get("/login")
 async def login(request: Request):
-    url = await oauth.login()
-    return RedirectResponse(url=url, status_code=302)
+    return await start_login(request, IssuerRouteTypes.LOGIN)
 
 @app.get("/register")
 async def register(request: Request):
-    url = await oauth.register()
-    return RedirectResponse(url=url, status_code=302)
+    return await start_login(request, IssuerRouteTypes.REGISTER)
 
 @app.get("/callback")
-async def callback(request: Request, code: str, state: str | None = None):
-    user_id = state or generate_random_string(16)
-    result = await oauth.handle_redirect(code=code, user_id=user_id, state=None)
+async def callback(request: Request, code: str, state: str = ""):
+    # Only finish a login that this browser started, and only once.
+    pending = request.session.get("pending_login")
+    if not pending or not secrets.compare_digest(state.encode(), pending["state"].encode()):
+        raise HTTPException(status_code=400, detail="This login link is invalid or expired. Go to /login to try again.")
+    del request.session["pending_login"]
+
+    # Give them back to the SDK, which reads all three before it first awaits,
+    # so another visitor's login can't slip in between.
+    for key, value in pending.items():
+        StorageManager().setItems(f"user:{key}", {"value": value})
+
+    user_id = generate_random_string(16)
+    result = await oauth.handle_redirect(code=code, user_id=user_id, state=state)
 
     user = result.get("user", {})
+    email = user.get("email")
+    if not email:
+        # Users are matched by email, so blank ones would all share one account.
+        raise HTTPException(status_code=400, detail="LoanLens needs an email address on your account.")
     user["_kinde_user_id"] = user_id
 
     # Sync Kinde user into your DB
     name = f"{user.get('given_name', '')} {user.get('family_name', '')}".strip()
-    email = user.get("email", "")
     db_user_id = db.insert_user(name, email, None)
     if db_user_id is None:
         # Returning user: get their existing db user_id by email
@@ -132,7 +158,6 @@ async def logout(request: Request):
         "post_logout_redirect_uri": os.getenv("LOGOUT_REDIRECT_URL")
     }
     logout_url = f"{os.getenv('KINDE_HOST')}/logout?{urlencode(params)}"
-    print("LOGOUT URL:", logout_url)
     return RedirectResponse(url=logout_url, status_code=302)
 # ----- goal modifications -----
 @app.post("/goal_create")
@@ -180,7 +205,11 @@ async def goal_delete(
     request: Request,
     goal_id: str = Form(...)
 ):
-    db.goal_delete(goal_id)
+    current_user = request.session.get("kinde_user")
+    if not current_user:
+        return RedirectResponse(url="/login", status_code=302)
+
+    db.goal_delete(goal_id, current_user.get("db_user_id"))
     return RedirectResponse(url="/", status_code=302)
 
 # ------ loan modifications ------
@@ -215,7 +244,7 @@ async def loan_contribute(
     if not current_user:
         return RedirectResponse(url="/login", status_code=302)
 
-    db.contribute_to_loan(loan_id, payment_amount)
+    db.contribute_to_loan(loan_id, payment_amount, current_user.get("db_user_id"))
     return RedirectResponse(url="/", status_code=302)
 
 # ------ home page ------
@@ -236,7 +265,7 @@ async def home(request: Request):
         request.session["kinde_user"] = current_user
 
     # Access the user's unique ID from the Kinde session
-    kinde_id = current_user.get("id")
+    kinde_id = current_user.get("sub") or current_user.get("id")
     if not kinde_id:
         # If Kinde didn't return an ID, the session might be corrupted
         request.session.clear()
@@ -260,9 +289,9 @@ async def home(request: Request):
     loan_completion = loan_listing.Create_LoanCompletion_Post()
 
     return templates.TemplateResponse(
+        request,
         "dashboard.jinja",
         {
-            "request": request, 
             "user": current_user, 
             "goals": goals,
             "goal_completed": goal_completed,
@@ -277,4 +306,4 @@ async def home(request: Request):
     )
 
 if __name__ == '__main__':
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    uvicorn.run(app, host="localhost", port=8000)

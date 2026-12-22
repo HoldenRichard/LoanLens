@@ -24,12 +24,12 @@ def insert_career(name):
 
     return career_id
 
-def contribute_to_loan(loan_id, payment_amount):
+def contribute_to_loan(loan_id, payment_amount, user_id):
     connection = sql.connect("database/fintech.db")
     cursor = connection.cursor()
     cursor.execute(
-        '''UPDATE loans SET amount_payed = amount_payed + ? WHERE loan_id = ?''',
-        (payment_amount, loan_id)
+        '''UPDATE loans SET amount_payed = amount_payed + ? WHERE loan_id = ? AND user_id = ?''',
+        (payment_amount, loan_id, user_id)
     )
     connection.commit()
     connection.close()
@@ -176,13 +176,13 @@ def add_goal(user_id, completed, description, duration):
     connection.close()
 
 #deletes a goal
-def goal_delete(goal_id):
+def goal_delete(goal_id, user_id):
     connection = sql.connect("database/fintech.db")
     cursor = connection.cursor()
 
     cursor.execute(
-        '''DELETE FROM goal WHERE goal_id = ?''',
-        (goal_id,)
+        '''DELETE FROM goal WHERE goal_id = ? AND user_id = ?''',
+        (goal_id, user_id)
     )
 
     connection.commit()
@@ -201,22 +201,7 @@ def update_goal_status(goal_id, new_status, user_id ):
     connection.commit()
     connection.close()
 
-def test():
-    career_id = insert_career("Computer Science")
-
-    user_id = insert_user(
-        "Tyler",
-        "test@example.com",
-        career_id
-    )
-
-    user = get_user(user_id)
-
-    print("Inserted user:", user)
-
-    #creating functions to add jobs to a database.
-
-    #adds a job to jobs table.
+#adds a job to jobs table.
 def add_job(job_title,description,salary, career_id):
     connection = sql.connect("database/fintech.db")
     cursor = connection.cursor()
@@ -244,5 +229,3 @@ def retrieve_job__listings(user_id):
     jobs = cursor.fetchall()
     connection.close()
     return jobs
-
-#test()

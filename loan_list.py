@@ -1,6 +1,4 @@
 # This class represents the users loans
-from fontTools.varLib.mutator import percents
-
 from database import db
 from loan import Loan
 
